@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Healthcare Triage Bot</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Inter font -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f8fafc;
+        }
+        .container-card {
+            max-width: 800px;
+            margin: 2rem auto;
+            padding: 2rem;
+            background: white;
+            border-radius: 1.5rem;
+            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+        }
+        .loading-spinner {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #3b82f6; 
+            border-radius: 50%;
+            width: 30px;
+            height: 30px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        #result-container h3 {
+            font-weight: 700;
+            margin-top: 1.5rem;
+            margin-bottom: 0.5rem;
+            font-size: 1.25rem;
+            border-bottom: 2px solid #e5e7eb;
+            padding-bottom: 0.25rem;
+        }
+        
+        .triage-home { background-color: #ecfdf5; border-color: #10b981; color: #065f46; }
+        .triage-doctor { background-color: #fffbeb; border-color: #f59e0b; color: #b45309; } 
+        .triage-emergency { background-color: #fee2e2; border-color: #ef4444; color: #991b1b; } 
+    </style>
+</head>
+<body class="p-4" data-build-version="1.0.0-BETA">
+
+    <div class="container-card">
+        <header class="text-center mb-6">
+            <h1 class="text-4xl font-extrabold text-blue-700">🩺 AI Healthcare Triage Bot</h1>
+            <p class="text-gray-500 mt-2 text-lg">Input your symptoms to receive general triage guidance.</p>
+            <p class="text-sm text-red-600 font-semibold mt-1">Disclaimer: This tool is for informational triage purposes only and is NOT a substitute for professional medical advice.</p>
+        </header>
+
+    
+        <div class="space-y-4 mb-8 p-6 bg-blue-50 rounded-xl border border-blue-200">
+            <label for="symptomInput" class="block text-lg font-medium text-gray-700">Describe your symptoms:</label>
+            <textarea id="symptomInput" rows="4" placeholder="e.g., I have had a persistent fever of 101°F, a cough, and a sore throat for three days. No difficulty breathing."
+                class="w-full p-3 border-2 border-blue-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition duration-150 ease-in-out resize-none shadow-inner"></textarea>
+            
+            <div id="inputAlert" class="text-red-600 font-medium h-6"></div> 
+            <button id="triageButton"
+                class="w-full flex items-center justify-center bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded-xl transition duration-300 ease-in-out shadow-lg transform hover:scale-[1.01] focus:outline-none focus:ring-4 focus:ring-blue-500 focus:ring-opacity-50 disabled:bg-blue-400">
+                Get Triage Guidance
+                <span id="loadingIcon" class="loading-spinner ml-3 hidden"></span>
+            </button>
+        </div>
+
+        <div id="result-container" class="mt-8 p-6 border-4 border-dashed border-gray-200 rounded-xl min-h-32 bg-white">
+            <p id="initialMessage" class="text-center text-gray-500 italic">Your triage recommendation will appear here.</p>
+        </div>
+
+        <div id="citation-container" class="mt-4 p-4 text-xs text-gray-600 bg-gray-100 rounded-lg hidden">
+            <p class="font-semibold mb-1">Sources used for grounding:</p>
+            <ul id="sources-list" class="list-disc ml-4 space-y-1">
+        
+            </ul>
+        </div>
+        
+        <footer class="mt-6 text-right text-xs text-gray-400">
+            Build & Bust: <span id="buildVersion">1.0.0-BETA</span>
+        </footer>
+
+    </div>
+    
+    <script>
+        const symptomInput = document.getElementById('symptomInput');
+        const triageButton = document.getElementById('triageButton');
+        const resultContainer = document.getElementById('result-container');
+        const initialMessage = document.getElementById('initialMessage');
+        const loadingIcon = document.getElementById('loadingIcon');
+        const citationContainer = document.getElementById('citation-container');
+        const sourcesList = document.getElementById('sources-list');
+        const inputAlert = document.getElementById('inputAlert');
+        const buildVersionElement = document.getElementById('buildVersion');
+
+        // Configuration
+        // IMPORTANT: The API key is managed by the Canvas environment.
+        const apiKey = "AIzaSyDyOF6SOFoE2nn8O7xTY5Ne-27aTAaOVaM"; 
+        // Using the recommended model for real-time grounded text generation
+        const MODEL_NAME = "gemini-2.5-flash-preview-05-20";
+
+        // Initialize version from data attribute
+        buildVersionElement.textContent = document.body.getAttribute('data-build-version');
+
+
+        // Function to display temporary input validation alerts instead of using the blocked alert()
+        const showInputAlert = (message) => {
+            inputAlert.textContent = message;
+            setTimeout(() => {
+                inputAlert.textContent = '';
+            }, 3000);
+        };
+
+        // Function to perform exponential backoff
+        const callApiWithBackoff = async (payload, maxRetries = 5) => {
+            // Use the model name in the API URL
+            const apiUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent";
+
+            for (let attempt = 0; attempt < maxRetries; attempt++) {
+                try {
+                    const response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (response.status === 429 && attempt < maxRetries - 1) {
+                        // Rate limit error (429), retry with exponential backoff
+                        const delay = Math.pow(2, attempt) * 1000 + Math.random() * 1000;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        console.warn(`Rate limit exceeded. Retrying in ${delay / 1000}s... (Attempt ${attempt + 1})`);
+                        continue;
+                    }
+
+                    if (!response.ok) {
+                        throw new Error(`API call failed with status: ${response.status}`);
+                    }
+
+                    return response.json();
+
+                } catch (error) {
+                    console.error("API call error:", error);
+                    if (attempt === maxRetries - 1) throw error; // Throw on final failure
+                }
+            }
+        };
+
+        // Function to get appropriate styling based on the recommendation keyword
+        const getTriageStyling = (recommendation) => {
+            const rec = recommendation.toLowerCase().trim();
+            if (rec.includes('emergency')) {
+                return { class: 'triage-emergency', icon: '🚨' };
+            }
+            if (rec.includes('doctor visit') || rec.includes('clinic')) {
+                return { class: 'triage-doctor', icon: '📞' };
+            }
+            if (rec.includes('home care') || rec.includes('home remedy') || rec.includes('wait & watch')) {
+                return { class: 'triage-home', icon: '🏡' };
+            }
+            // Default safe styling
+            return { class: 'bg-gray-100 border-gray-400 text-gray-700', icon: '❓' };
+        }
+
+        const generateTriageContent = async (userQuery) => {
+            // System instruction defining the bot's persona and rules
+            const systemPrompt = `You are a compassionate, non-diagnostic healthcare triage bot. Your function is to analyze symptoms provided by the user and produce a structured, three-part response to guide their next steps based on established medical protocols (Home Care, Doctor Visit, Emergency).
+
+            STRICTLY adhere to the following output structure and rules:
+            1. You MUST start your response with a clear DISCLAIMER: '⚠️ **DISCLAIMER:** This is *not* a diagnosis. This information is for triage and educational purposes only. Always consult a medical professional for advice.'
+            2. Follow the disclaimer with a section titled **Possible Related Conditions**. List a maximum of 3 highly possible, common, and related conditions based on the symptoms. Use an asterisk (*) for each item in this list.
+            3. Follow this with a section titled **Triage Recommendation**. Categorize the recommendation clearly as one of: **Home Care**, **Doctor Visit**, or **Emergency**.
+            4. Follow this with a section titled **Next Steps / Advice**. Provide clear, actionable instructions relevant to the recommendation (e.g., what to do while waiting, when to seek care, when to go to ER).
+            5. Do NOT use markdown headers (#, ##, ###). Use bold text (**) for emphasis within the response body.`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                // Enable Google Search grounding for up-to-date and credible medical information
+                tools: [{ "google_search": {} }],
+                systemInstruction: {
+                    parts: [{ text: systemPrompt }]
+                },
+            };
+
+            return await callApiWithBackoff(payload);
+        };
+
+        const handleTriage = async () => {
+            const symptoms = symptomInput.value.trim();
+            if (!symptoms) {
+                showInputAlert('Please describe your symptoms before proceeding.');
+                return;
+            }
+
+            // UI updates for loading state
+            triageButton.disabled = true;
+            loadingIcon.classList.remove('hidden');
+            initialMessage.classList.add('hidden');
+            resultContainer.innerHTML = `<div class="text-center py-8 text-gray-600">Analyzing symptoms and determining triage level...</div>`;
+            citationContainer.classList.add('hidden');
+            sourcesList.innerHTML = '';
+
+            try {
+                const result = await generateTriageContent(symptoms);
+                const candidate = result.candidates?.[0];
+                let generatedText = "Could not retrieve guidance. Please try again.";
+                let sources = [];
+
+                if (candidate && candidate.content?.parts?.[0]?.text) {
+                    generatedText = candidate.content.parts[0].text;
+
+                    // Extract grounding sources
+                    const groundingMetadata = candidate.groundingMetadata;
+                    if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                        sources = groundingMetadata.groundingAttributions
+                            .map(attribution => ({
+                                uri: attribution.web?.uri,
+                                title: attribution.web?.title,
+                            }))
+                            .filter(source => source.uri && source.title);
+                    }
+                }
+                
+                // --- CUSTOM FORMATTING LOGIC ---
+                let htmlOutput = generatedText;
+                let recommendationText = 'Unknown';
+                
+                // 1. Separate the recommendation text for styling
+                // Look for Triage Recommendation and capture text until Next Steps
+                const recMatch = generatedText.match(/\*\*Triage Recommendation\*\*:\s*(.*?)(?=\n\*\*Next Steps)/s);
+                if (recMatch && recMatch[1]) {
+                    recommendationText = recMatch[1].trim().replace(/<br>/g, '').replace(/<\/?p>/g, '');
+                }
+
+                const style = getTriageStyling(recommendationText);
+                const triageBanner = `<div class="p-4 rounded-xl border-l-8 border-r-2 my-4 flex items-center shadow-md ${style.class}">
+                                        <span class="text-3xl mr-4">${style.icon}</span>
+                                        <div class="font-bold text-lg">${recommendationText}</div>
+                                      </div>`;
+
+                // 2. Format the rest of the text
+                htmlOutput = htmlOutput
+                    // Replace the initial disclaimer text with a formatted block
+                    .replace(/⚠️ \*\*DISCLAIMER:\*\*/, '<div class="p-3 bg-red-100 border-l-4 border-red-500 text-red-700 rounded-md mb-4 font-semibold text-sm">⚠️ DISCLAIMER: This is *not* a diagnosis. This information is for triage and educational purposes only. Always consult a medical professional for advice.</div>')
+                    .replace(/This is \*not\* a diagnosis. This information is for triage and educational purposes only. Always consult a medical professional for advice./, '') // Clear the repeated text
+                    
+                    // Replace recommendation section with the visual banner
+                    .replace(/\*\*Triage Recommendation\*\*.*?\*\*Next Steps /s, `${triageBanner} \*\*Next Steps `)
+
+                    // Format other sections
+                    .replace(/\*\*Possible Related Conditions\*\*/, '<h3>Possible Related Conditions</h3><ul class="list-disc ml-5 text-gray-700 space-y-1">')
+                    .replace(/\*\*Next Steps \/ Advice\*\*/, '<h3>Next Steps / Advice</h3><p class="text-gray-700 leading-relaxed">')
+                    .replace(/\n\*/g, '</li><li>') // Convert list items
+                    .replace(/(\n|\r\n|\r)/g, '<br>'); // Convert newlines to breaks
+
+                // Clean up closing tags and redundant breaks
+                htmlOutput = htmlOutput.replace('</ul><br>', '</ul>').replace('</ul><br><br>', '</ul>');
+                
+                // Final insertion, ensuring the last list item is closed if needed
+                if (htmlOutput.includes('</li><li>')) {
+                    htmlOutput = htmlOutput.replace(/<\/ul>.*$/, ''); // Remove accidental trailing ul
+                    // Check if conditions section was added and ensure it closes the list
+                    if (htmlOutput.includes('<h3>Possible Related Conditions</h3>')) {
+                        htmlOutput += '</ul>';
+                    }
+                }
+                
+                resultContainer.innerHTML = htmlOutput;
+
+                // Display sources if available
+                if (sources.length > 0) {
+                    sources.forEach(source => {
+                        const li = document.createElement('li');
+                        li.innerHTML = `<a href="${source.uri}" target="_blank" class="text-blue-600 hover:underline">${source.title}</a>`;
+                        sourcesList.appendChild(li);
+                    });
+                    citationContainer.classList.remove('hidden');
+                } else {
+                     citationContainer.classList.add('hidden');
+                }
+
+            } catch (error) {
+                console.error("Error during triage process:", error);
+                resultContainer.innerHTML = `<div class="p-4 bg-red-100 border-l-4 border-red-500 text-red-700 rounded-md">
+                    <p class="font-bold">System Error:</p>
+                    <p>The AI model failed to provide a response, potentially due to connectivity or an API issue. Please check your internet connection and retry.</p>
+                </div>`;
+            } finally {
+                // UI updates for completion
+                triageButton.disabled = false;
+                loadingIcon.classList.add('hidden');
+            }
+        };
+
+        triageButton.addEventListener('click', handleTriage);
+    </script>
+</body>
+</html>
